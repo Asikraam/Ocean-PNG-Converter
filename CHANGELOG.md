@@ -2,6 +2,12 @@
 
 All notable changes to **Ocean PNG Converter** are documented in this file.
 
+## [1.0.1] - 2026-12-16
+
+### Fixed
+- **Windows `MAX_PATH` (260-char) Error on Long PDF Filenames**: Prevented `[Errno 2] No such file or directory` failures when converting long-named PDFs by bounding output folder stems (`_safe_pdf_folder_stem()` with a 6-char SHA-1 collision suffix), using compact per-page filenames (`page_0001.png`), and enabling Windows extended-length path (`\\?\`) support (`_win_long_path()`) for directory creation, PNG saving, ZIP packaging, and long-path PDF reads.
+- **Isolated Smoke Tests**: Updated `run_smoke_test()` to run inside `tempfile.TemporaryDirectory` with automated long-filename PDF regression coverage.
+
 ## [1.0.0] - 2026-11-25
 
 ### Added

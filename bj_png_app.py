@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import hashlib
 import importlib.metadata
 import json
 import os
@@ -291,6 +292,30 @@ def _lookup_font_bytes(names: list[str]) -> dict[str, str]:
     return result
 
 
+def _win_long_path(path: Path) -> str:
+    """Return Windows extended-length path (\\\\?\\) when absolute path approaches MAX_PATH."""
+    raw = os.path.abspath(os.fspath(path))
+    if os.name != "nt" or raw.startswith("\\\\?\\") or len(raw) < 240:
+        return raw
+    if raw.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + raw.lstrip("\\")
+    return "\\\\?\\" + raw
+
+
+def _safe_pdf_folder_stem(base_dest: Path, raw_stem: str, dpi: int) -> str:
+    """Sanitize and bound folder stem so folder + page_0001.png stays safely under Windows MAX_PATH."""
+    safe = re.sub(r"[^\w\-_.]", "_", raw_stem).strip("._ ") or "document"
+    suffix = f"_PNG_{dpi}DPI"
+    # Reserve space for base_dest + separator + folder + separator + "page_0001.png" (13 chars) + margin
+    base_len = len(os.path.abspath(os.fspath(base_dest)))
+    max_stem_len = max(16, min(80, 235 - base_len - len(suffix) - 16))
+    if len(safe) <= max_stem_len:
+        return safe
+    digest = hashlib.sha1(raw_stem.encode("utf-8", errors="ignore")).hexdigest()[:6]
+    keep = max(8, max_stem_len - len(digest) - 1)
+    return f"{safe[:keep].rstrip('._ ')}_{digest}"
+
+
 def parse_page_numbers(page_str: str, total_pages: int) -> list[int]:
     cleaned = (page_str or "").strip().lower()
     if not cleaned or cleaned in {"all", "semua", "*"}:
@@ -562,7 +587,7 @@ class ConverterApi:
             img = self._key_out_solid_white(img)
 
         dpi_val = max(72, int(round(96 * scale)))
-        img.save(out_png, "PNG", dpi=(dpi_val, dpi_val), compress_level=2)
+        img.save(_win_long_path(out_png), "PNG", dpi=(dpi_val, dpi_val), compress_level=2)
         return True, f"{scale:g}x {bg} ({img.width}x{img.height}) -> {out_png.name}"
 
     def _convert_wmf(
@@ -644,13 +669,18 @@ class ConverterApi:
         if not pdfium or not Image:
             return False, "Backend pypdfium2/Pillow tidak tersedia", ""
 
-        safe_stem = re.sub(r"[^\w\-_.]", "_", src.stem)
-        out_folder = base_dest / f"{safe_stem}_PNG_{dpi}DPI"
-        out_folder.mkdir(parents=True, exist_ok=True)
+        folder_stem = _safe_pdf_folder_stem(base_dest, src.stem, dpi)
+        out_folder = base_dest / f"{folder_stem}_PNG_{dpi}DPI"
+        os.makedirs(_win_long_path(out_folder), exist_ok=True)
 
         workers = min(4, max(2, (os.cpu_count() or 4) // 2))
         generated: list[Path] = []
-        doc = pdfium.PdfDocument(str(src))
+        src_abs = os.path.abspath(os.fspath(src))
+        if os.name == "nt" and len(src_abs) >= 240:
+            with open(_win_long_path(src), "rb") as fh:
+                doc = pdfium.PdfDocument(fh.read())
+        else:
+            doc = pdfium.PdfDocument(src_abs)
         try:
             total_pages = len(doc)
             target_pages = parse_page_numbers(page_str, total_pages)
@@ -658,7 +688,7 @@ class ConverterApi:
             scale = dpi / 72.0
 
             def _save_page(img_obj: "Image.Image", out_path: Path) -> Path:
-                img_obj.save(out_path, "PNG", dpi=(dpi, dpi), compress_level=2)
+                img_obj.save(_win_long_path(out_path), "PNG", dpi=(dpi, dpi), compress_level=2)
                 return out_path
 
             inflight = set()
@@ -669,7 +699,7 @@ class ConverterApi:
                     page = doc.get_page(p_idx)
                     bmp = page.render(scale=scale)
                     img = bmp.to_pil()
-                    png_file = out_folder / f"{safe_stem}_page_{p_idx + 1:04d}.png"
+                    png_file = out_folder / f"page_{p_idx + 1:04d}.png"
                     fut = pool.submit(_save_page, img, png_file)
                     inflight.add(fut)
                     generated.append(png_file)
@@ -701,10 +731,10 @@ class ConverterApi:
             return False, f"Dibatalkan ({len(generated)} halaman tersimpan)", str(out_folder)
 
         if zip_output and generated:
-            zip_path = out_folder.parent / f"{safe_stem}_PNG_{dpi}DPI.zip"
-            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+            zip_path = out_folder.parent / f"{folder_stem}_PNG_{dpi}DPI.zip"
+            with zipfile.ZipFile(_win_long_path(zip_path), "w", compression=zipfile.ZIP_STORED) as zf:
                 for png in generated:
-                    zf.write(png, arcname=png.name)
+                    zf.write(_win_long_path(png), arcname=png.name)
             return True, f"{len(generated)} hal @ {dpi} DPI + ZIP -> {out_folder.name}/", str(out_folder)
 
         return True, f"{len(generated)} hal @ {dpi} DPI -> {out_folder.name}/", str(out_folder)
@@ -894,20 +924,31 @@ def run_smoke_test() -> int:
     init = api.get_init_info()
     assert init["pdfReady"], f"PDF backend not ready: {init}"
 
-    tmp = Path(tempfile.gettempdir()) / "BJ_PNG_SmokeTest"
-    tmp.mkdir(parents=True, exist_ok=True)
-    sample_pdf = tmp / "smoke.pdf"
-    img = Image.new("RGB", (180, 120), color=(0, 95, 184))
-    img.save(sample_pdf, format="PDF")
+    with tempfile.TemporaryDirectory(prefix="BJ_PNG_SmokeTest_") as tmp_dir:
+        tmp = Path(tmp_dir)
+        sample_pdf = tmp / "smoke.pdf"
+        img = Image.new("RGB", (180, 120), color=(0, 95, 184))
+        img.save(sample_pdf, format="PDF")
 
-    scanned = scan_entries([str(sample_pdf)], recursive=False)
-    assert len(scanned["entries"]) == 1 and scanned["entries"][0]["format"] == "PDF"
+        scanned = scan_entries([str(sample_pdf)], recursive=False)
+        assert len(scanned["entries"]) == 1 and scanned["entries"][0]["format"] == "PDF"
 
-    ok, detail, out_folder = api._convert_pdf(sample_pdf, tmp / "out", 300, "All", True)
-    assert ok, f"PDF smoke failed: {detail}"
-    pngs = list(Path(out_folder).glob("*.png"))
-    zips = list((tmp / "out").glob("*.zip"))
-    assert len(pngs) == 1 and len(zips) == 1, f"Expected 1 PNG and 1 ZIP, got {pngs}, {zips}"
+        ok, detail, out_folder = api._convert_pdf(sample_pdf, tmp / "out", 300, "All", True)
+        assert ok, f"PDF smoke failed: {detail}"
+        pngs = list(Path(out_folder).glob("*.png"))
+        zips = list((tmp / "out").glob("*.zip"))
+        assert len(pngs) == 1 and len(zips) == 1, f"Expected 1 PNG and 1 ZIP, got {pngs}, {zips}"
+
+        long_name = "20250223002816.SK_Dirjen_Perhubungan_Laut_tentang_Jaringan_Trayek_Penyelenggaraan_Pelayaran_Perintis_Tahun_2025_ExtraLong.pdf"
+        long_pdf = tmp / long_name
+        img.save(long_pdf, format="PDF")
+        ok_long, detail_long, out_long = api._convert_pdf(long_pdf, tmp / "out_long", 300, "All", True)
+        assert ok_long, f"Long-name PDF smoke failed: {detail_long}"
+        long_pngs = list(Path(out_long).glob("*.png"))
+        assert len(long_pngs) == 1 and len(str(long_pngs[0])) < 245, f"Long-name PNG path issue: {long_pngs}"
+
+        pdf_png_count = len(pngs)
+        zip_count = len(zips)
 
     engine = get_wmf_engine_path()
     assert engine.exists() and engine.stat().st_size > 500, "WMF engine missing"
@@ -917,8 +958,8 @@ def run_smoke_test() -> int:
             {
                 "smoke": "PASS",
                 "engineLabel": init["engineLabel"],
-                "pdfPngCount": len(pngs),
-                "zipCount": len(zips),
+                "pdfPngCount": pdf_png_count,
+                "zipCount": zip_count,
                 "wmfEngineBytes": engine.stat().st_size,
             }
         )

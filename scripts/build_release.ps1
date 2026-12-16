@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "1.0.1",
     [string]$PythonExe = "C:\Users\Aswal Ikraam\.gemini\antigravity\scratch\ocean-engineering-toolkit\.venv\Scripts\python.exe"
 )
 
