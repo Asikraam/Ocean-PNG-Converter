@@ -316,6 +316,100 @@ def _safe_pdf_folder_stem(base_dest: Path, raw_stem: str, dpi: int) -> str:
     return f"{safe[:keep].rstrip('._ ')}_{digest}"
 
 
+_FILL_ONLY_POLY_RE = re.compile(
+    rb"q\r?\n([0-9.]+ [0-9.]+ [0-9.]+) rg\r?\n([^\r\n]+ h) (f\*?)\r?\nQ"
+)
+_STREAM_LEN_RE = re.compile(rb"/Length\s+(\d+)\s*>>\r?\nstream\r?\n")
+_XREF_ENTRY_RE = re.compile(rb"(\d{10}) (\d{5} [nf] ?\r?\n)")
+_STARTXREF_RE = re.compile(rb"(startxref\r?\n)(\d+)(\r?\n%%EOF)")
+
+
+def _seal_vector_pdf_polygon_seams(pdf_bytes: bytes, seal_width: bytes = b"0.25") -> bytes:
+    """Seal subpixel anti-aliasing & coordinate-rounding seams on fill-only tessellated WMF/EMF polygons.
+
+    AutoCAD/GIS metafiles export filled bathymetry/hatches as thousands of adjacent fill-only triangles
+    (`h f*`). Adding a hairline same-color stroke (`RG <w> w 1 j` + `B*`) prevents white background bleed
+    between strips while leaving stroked contour lines and text untouched.
+    """
+    try:
+        matches = list(_STREAM_LEN_RE.finditer(pdf_bytes))
+        if not matches:
+            return pdf_bytes
+
+        # Modify uncompressed content streams containing fill-only polygons (in reverse order to keep offsets simple)
+        out = pdf_bytes
+        stream_edits: list[tuple[int, int]] = []  # (original_stream_end, byte_delta)
+
+        for m in reversed(matches):
+            s_start = m.end()
+            s_end = out.find(b"\nendstream", s_start)
+            if s_end == -1:
+                continue
+            stream = out[s_start:s_end]
+            if b" rg" not in stream or b" h f" not in stream:
+                continue
+
+            def _repl(pm: re.Match[bytes]) -> bytes:
+                col = pm.group(1)
+                path = pm.group(2)
+                op = b"B*" if pm.group(3) == b"f*" else b"B"
+                return (
+                    b"q\n"
+                    + col
+                    + b" rg "
+                    + col
+                    + b" RG "
+                    + seal_width
+                    + b" w 1 j\n"
+                    + path
+                    + b" "
+                    + op
+                    + b"\nQ"
+                )
+
+            new_stream, count = _FILL_ONLY_POLY_RE.subn(_repl, stream)
+            if count == 0:
+                continue
+
+            new_len_hdr = f"/Length {len(new_stream)} >>\nstream\n".encode("ascii")
+            old_chunk_len = s_end - m.start()
+            new_chunk = new_len_hdr + new_stream
+            delta = len(new_chunk) - old_chunk_len
+            out = out[: m.start()] + new_chunk + out[s_end:]
+            stream_edits.append((s_end, delta))
+
+        if not stream_edits:
+            return pdf_bytes
+
+        # Keep xref offsets and startxref valid after stream length changes
+        xref_pos = out.rfind(b"\nxref\n")
+        if xref_pos == -1:
+            xref_pos = out.rfind(b"\r\nxref\r\n")
+        if xref_pos != -1:
+            total_delta = sum(d for _, d in stream_edits)
+            xref_tail = out[xref_pos:]
+
+            def _shift_entry(em: re.Match[bytes]) -> bytes:
+                orig_off = int(em.group(1))
+                if orig_off == 0:
+                    return em.group(0)
+                shift = sum(d for end_pos, d in stream_edits if orig_off >= end_pos)
+                if shift == 0:
+                    return em.group(0)
+                return f"{orig_off + shift:010d} ".encode("ascii") + em.group(2)
+
+            xref_tail = _XREF_ENTRY_RE.sub(_shift_entry, xref_tail)
+            xref_tail = _STARTXREF_RE.sub(
+                lambda sm: sm.group(1) + str(int(sm.group(2)) + total_delta).encode("ascii") + sm.group(3),
+                xref_tail,
+            )
+            out = out[:xref_pos] + xref_tail
+
+        return out
+    except Exception:
+        return pdf_bytes
+
+
 def parse_page_numbers(page_str: str, total_pages: int) -> list[int]:
     cleaned = (page_str or "").strip().lower()
     if not cleaned or cleaned in {"all", "semua", "*"}:
@@ -560,6 +654,7 @@ class ConverterApi:
         if not pdfium or not Image:
             return False, "Backend pypdfium2/Pillow tidak tersedia"
 
+        pdf_bytes = _seal_vector_pdf_polygon_seams(pdf_bytes)
         doc = pdfium.PdfDocument(pdf_bytes)
         try:
             page = doc.get_page(0)
@@ -952,6 +1047,18 @@ def run_smoke_test() -> int:
 
     engine = get_wmf_engine_path()
     assert engine.exists() and engine.stat().st_size > 500, "WMF engine missing"
+
+    # Verify vector PDF fill-only polygon seam-sealing helper
+    sample_stream = b"q\n0.1 0.5 0.9 rg\n0 0 m 10 0 l 10 10 l h f*\nQ\n"
+    mock_pdf = (
+        b"%PDF-1.4\n1 0 obj\n<< /Length "
+        + str(len(sample_stream)).encode("ascii")
+        + b" >>\nstream\n"
+        + sample_stream
+        + b"\nendstream\nendobj\n%%EOF\n"
+    )
+    sealed_mock = _seal_vector_pdf_polygon_seams(mock_pdf)
+    assert b"0.1 0.5 0.9 RG 0.25 w 1 j" in sealed_mock and b" h B*\nQ" in sealed_mock, "Seam-seal regression"
 
     print(
         json.dumps(

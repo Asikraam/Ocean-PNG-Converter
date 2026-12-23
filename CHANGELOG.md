@@ -2,6 +2,11 @@
 
 All notable changes to **Ocean PNG Converter** are documented in this file.
 
+## [1.0.2] - 2026-12-24
+
+### Fixed
+- **Eliminated Hairline Seam Cracks on Tessellated CAD/GIS Bathymetry WMF/EMF Fills**: Added `_seal_vector_pdf_polygon_seams()` before PDFium rasterization to seal fill-only tessellated polygons (`h f*`) with a `0.25` same-color hairline join (`RG 0.25 w 1 j` + `B*`), removing anti-aliasing conflation streaks across gradient/contour fills while keeping contour strokes, annotations, and fine structural details crisp.
+
 ## [1.0.1] - 2026-12-16
 
 ### Fixed

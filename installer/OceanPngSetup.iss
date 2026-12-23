@@ -1,5 +1,5 @@
 #define MyAppName "Ocean PNG Converter"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.0.2"
 #define MyAppPublisher "Aswal Ikraam Aritonang"
 #define MyAppURL "https://github.com/Asikraam/Ocean-PNG-Converter"
 #define MyAppExeName "Ocean PNG Converter.exe"

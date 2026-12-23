@@ -34,12 +34,12 @@
 
 ## 📦 Download & Install
 
-Download **`v1.0.1`** from [**GitHub Releases**](https://github.com/Asikraam/Ocean-PNG-Converter/releases/latest):
+Download **`v1.0.2`** from [**GitHub Releases**](https://github.com/Asikraam/Ocean-PNG-Converter/releases/latest):
 
 | Platform | File | Who It Is For |
 | :--- | :--- | :--- |
-| **Windows 10 / 11 (x64)** | [`Ocean-PNG-Converter-Setup-v1.0.1-win-x64.exe`](https://github.com/Asikraam/Ocean-PNG-Converter/releases/latest) | **Recommended**: 1-click user installer (Desktop & Start Menu shortcuts) |
-| **Windows 10 / 11 (x64)** | [`Ocean-PNG-Converter-v1.0.1-win-x64-Portable.zip`](https://github.com/Asikraam/Ocean-PNG-Converter/releases/latest) | **Portable**: extract and run `Ocean PNG Converter.exe` directly |
+| **Windows 10 / 11 (x64)** | [`Ocean-PNG-Converter-Setup-v1.0.2-win-x64.exe`](https://github.com/Asikraam/Ocean-PNG-Converter/releases/latest) | **Recommended**: 1-click user installer (Desktop & Start Menu shortcuts) |
+| **Windows 10 / 11 (x64)** | [`Ocean-PNG-Converter-v1.0.2-win-x64-Portable.zip`](https://github.com/Asikraam/Ocean-PNG-Converter/releases/latest) | **Portable**: extract and run `Ocean PNG Converter.exe` directly |
 
 **1-command PowerShell install (no Git or Python needed):**
 ```powershell
